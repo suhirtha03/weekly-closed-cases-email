@@ -1,0 +1,198 @@
+{
+  "name": "Weekly closed cases email",
+  "nodes": [
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-6.1-terra"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        456,
+        232
+      ],
+      "id": "3ef35546-76bb-43f6-9044-82752bea8b73",
+      "name": "OpenAI Chat Model"
+    },
+    {
+      "parameters": {
+        "jsonSchemaExample": "{ \"summary\": \"Customer could not log in after a password reset and was worried about losing their data.\", \"mood\": \"yellow\" }"
+      },
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        584,
+        232
+      ],
+      "id": "9a9d41d2-ffc4-4d4e-83c6-5e70c3ab0fb6",
+      "name": "Structured Output Parser"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        0
+      ],
+      "id": "9b9a4afc-1f98-40a6-8036-c58f80739315",
+      "name": "Every Monday 9am"
+    },
+    {
+      "parameters": {
+        "resource": "search",
+        "query": "SELECT Id, CaseNumber, Subject, Description, CreatedDate, ClosedDate, Account.Id, Account.Name, Account.Owner.Name, Account.Owner.Email\nFROM Case\nWHERE IsClosed = true AND ClosedDate = LAST_WEEK\nORDER BY ClosedDate DESC"
+      },
+      "type": "n8n-nodes-base.salesforce",
+      "typeVersion": 1.2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "123d0873-25da-4437-b508-72bbf306d07c",
+      "name": "Get closed cases"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Summarize this closed support case for a sales team, in English.\n\nSubject: {{ $json.Subject }}\nDescription: {{ $json.Description }}\n\nsummary: max 2 short sentences, no technical jargon.\nmood: \"red\" if angry or may leave, \"yellow\" if frustrated or worried, \"green\" if calm or happy.\nUse only what the case says. Do not guess how it was resolved.",
+        "hasOutputParser": true,
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        448,
+        0
+      ],
+      "id": "cc826496-e476-4d20-acbb-00a9f1dd380c",
+      "name": "Summarize and rate mood"
+    },
+    {
+      "parameters": {
+        "jsCode": "const FALLBACK = 'you@example.com'; // used when a case has no account\nconst cases = $('Get closed cases').all();\nconst results = $input.all();\nconst colour = { red: '#d93025', yellow: '#b06000', green: '#188038' };\nconst order = { red: 0, yellow: 1, green: 2 };\nconst esc = (t) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\n// Group: account owner -> customer -> cases\nconst owners = {};\ncases.forEach((c, i) => {\n  const acc = c.json.Account;\n  const to = acc?.Owner?.Email ?? FALLBACK;\n  const key = acc?.Id ?? c.json.Id;\n  owners[to] ??= { name: acc?.Owner?.Name ?? 'team', customers: {} };\n  owners[to].customers[key] ??= { name: acc?.Name ?? 'No account', cases: [] };\n  owners[to].customers[key].cases.push({\n    number: c.json.CaseNumber,\n    created: c.json.CreatedDate,\n    ...results[i].json.output,\n  });\n});\n\nreturn Object.entries(owners).map(([to, o]) => {\n  const rows = Object.values(o.customers).map(cust => {\n    cust.cases.sort((a, b) => a.created.localeCompare(b.created)); // oldest first\n    const latest = cust.cases.at(-1).mood;\n    const worst = cust.cases.map(c => c.mood).sort((a, b) => order[a] - order[b])[0];\n    return { ...cust, latest, worst };\n  }).sort((a, b) => order[a.latest] - order[b.latest] || order[a.worst] - order[b.worst]);\n\n  const body = rows.map(r => `<tr>\n<td><b style=\"color:${colour[r.latest]}\">${r.latest.toUpperCase()}</b>${order[r.worst] < order[r.latest] ? `<br><small>earlier: ${r.worst.toUpperCase()}</small>` : ''}</td>\n<td>${esc(r.name)}</td>\n<td>${r.cases.map(c => `<b>${esc(c.number)}</b>: ${esc(c.summary)}`).join('<br>')}</td></tr>`).join('');\n\n  return { json: {\n    to,\n    subject: `Your customers' closed cases last week: ${rows.length} customer${rows.length === 1 ? '' : 's'}`,\n    html: `<p>Hi ${esc(o.name)},</p>\n<p>Here are your customers' support cases closed last week, unhappiest first. Mood is from each customer's newest case.</p>\n<table border=\"1\" cellpadding=\"8\" style=\"border-collapse:collapse\">\n<tr><th>Mood</th><th>Customer</th><th>Cases (oldest first)</th></tr>${body}</table>`,\n  }};\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        0
+      ],
+      "id": "d88d4765-1dc1-40bd-b6f9-62d99931590b",
+      "name": "Build email per owner"
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "message": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.3,
+      "position": [
+        1024,
+        0
+      ],
+      "id": "8d5b2cec-e341-42c3-b8f1-04a7b0acbed1",
+      "name": "Email account owner"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Summarize and rate mood",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Summarize and rate mood",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every Monday 9am": {
+      "main": [
+        [
+          {
+            "node": "Get closed cases",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get closed cases": {
+      "main": [
+        [
+          {
+            "node": "Summarize and rate mood",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize and rate mood": {
+      "main": [
+        [
+          {
+            "node": "Build email per owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build email per owner": {
+      "main": [
+        [
+          {
+            "node": "Email account owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "Asia/Kolkata"
+  },
+  "nodeGroups": [],
+  "tags": []
+}
